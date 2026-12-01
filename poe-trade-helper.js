@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PoE Trade Helper
 // @namespace    https://neverconnect.de/
-// @version      0.9.11
+// @version      0.9.12
 // @updateURL    https://raw.githubusercontent.com/neverconnect-de/poe-trade-helper/refs/heads/main/poe-trade-helper.js
 // @downloadURL  https://raw.githubusercontent.com/neverconnect-de/poe-trade-helper/refs/heads/main/poe-trade-helper.js
 // @description  Build a poe.re-style regex from trade stat filter.
@@ -18,6 +18,7 @@
   const GROUP_TOOLBAR_CLASS = 'tm-poe-trade-group-toolbar';
   const RESULT_REGEX_BUTTON_CLASS = 'tm-poe-trade-row-regex-btn';
   const TOAST_ID = 'tm-poe-trade-regex-toast';
+  const SELLER_BADGE_CLASS = 'tm-poe-trade-seller-count';
   const TOKEN_SOURCE_URL = 'https://raw.githubusercontent.com/veiset/poe-vendor-string/master/poe/public/generated/mapmods/Generated.Map.ENGLISH.min.json';
   const TOKEN_CACHE_KEY = 'tm-poe-trade-not-regex-cache-v2';
   const TOKEN_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -66,6 +67,7 @@
     ensureToast();
     injectGlobalCopyButton();
     injectResultButtons();
+    updateSellerBadges();
     observeDom();
     setupInDemandAutoConfirm();
   }
@@ -162,6 +164,19 @@
         letter-spacing: 0.02em;
       }
 
+      .${SELLER_BADGE_CLASS} {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 0 5px;
+        border: 1px solid #8b6c2f;
+        border-radius: 3px;
+        background: #2a1f0b;
+        color: #f8d88c;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 16px;
+        cursor: help;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -187,6 +202,7 @@
       ensureToast();
       injectGlobalCopyButton();
       injectResultButtons();
+      scheduleSellerBadgeUpdate();
     });
 
     observer.observe(document.documentElement, {
@@ -1894,6 +1910,92 @@
       .replace(/[#%'-]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  // Seller counts: read only from the result rows the trade page itself has rendered (after
+  // Search, and again whenever scrolling loads more). No requests and no clicks of its own.
+  // Rows of a seller with more than one listing get a "×N" badge next to the account name.
+  let sellerBadgeUpdateQueued = false;
+
+  function scheduleSellerBadgeUpdate() {
+    if (sellerBadgeUpdateQueued) {
+      return;
+    }
+    sellerBadgeUpdateQueued = true;
+    requestAnimationFrame(() => {
+      sellerBadgeUpdateQueued = false;
+      updateSellerBadges();
+    });
+  }
+
+  function getRowSellerLink(row) {
+    return row.querySelector('.info .profile-link a');
+  }
+
+  function updateSellerBadges() {
+    const rows = Array.from(document.querySelectorAll('.resultset .row[data-id]'))
+      .filter((row) => !row.classList.contains('gone'));
+    const sellers = new Map();
+
+    rows.forEach((row) => {
+      const link = getRowSellerLink(row);
+      const name = link && link.textContent.trim();
+      if (!name) {
+        return;
+      }
+      const seller = sellers.get(name) || { count: 0, totals: new Map() };
+      seller.count += 1;
+      const price = readRowPrice(row);
+      if (price) {
+        seller.totals.set(price.currency, (seller.totals.get(price.currency) || 0) + price.amount);
+      }
+      sellers.set(name, seller);
+    });
+
+    document.querySelectorAll('.resultset .row[data-id]').forEach((row) => {
+      const link = getRowSellerLink(row);
+      if (!link) {
+        return;
+      }
+      const seller = row.classList.contains('gone') ? null : sellers.get(link.textContent.trim());
+      let badge = link.parentElement.querySelector(`.${SELLER_BADGE_CLASS}`);
+      if (!seller || seller.count < 2) {
+        if (badge) {
+          badge.remove();
+        }
+        return;
+      }
+
+      const text = `×${seller.count}`;
+      const sums = Array.from(seller.totals.entries())
+        .map(([currency, total]) => `${Math.round(total * 100) / 100} × ${currency}`)
+        .join(', ');
+      const title = `${seller.count} of the ${rows.length} listings loaded on the page are from this seller.`
+        + (sums ? `\nTotal asking price: ${sums}` : '');
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = SELLER_BADGE_CLASS;
+        link.after(badge);
+      }
+      if (badge.textContent !== text) {
+        badge.textContent = text;
+      }
+      if (badge.title !== title) {
+        badge.title = title;
+      }
+    });
+  }
+
+  // "Asking Price: 130 × Chaos Orb" (the first price block of the row).
+  function readRowPrice(row) {
+    const block = row.querySelector('.details .price .currency-text');
+    const container = block && block.closest('.s');
+    const match = container ? /([\d.,]+)\s*×\s*(.+)$/.exec(normalizeWhitespace(container.textContent)) : null;
+    if (!match) {
+      return null;
+    }
+    const amount = Number(match[1].replace(/,/g, ''));
+    return Number.isFinite(amount) ? { amount, currency: match[2].trim() } : null;
   }
 
   let toastTimer = null;
